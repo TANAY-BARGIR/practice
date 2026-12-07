@@ -1,10 +1,9 @@
-
 #include <iostream>
 #include <cstring>
 #include <cstdio>
 #include <cmath>
-#include <cstdlib>
 #include <cstdint>
+#include <cctype>
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
@@ -12,38 +11,16 @@
 
 #define PORT 8080
 #define BUFFER_SIZE 4096
-#define PI 3.14159265
 
 using namespace std;
 
-// Receive exact number of bytes
-bool recvAll(SOCKET s, char* data, int length)
-{
-    int total = 0;
-
-    while (total < length)
-    {
-        int n = recv(s, data + total,
-                     length - total, 0);
-
-        if (n <= 0)
-            return false;
-
-        total += n;
-    }
-
-    return true;
-}
-
-// Send complete response
 bool sendAll(SOCKET s, const char* data, int length)
 {
     int total = 0;
 
     while (total < length)
     {
-        int n = send(s, data + total,
-                     length - total, 0);
+        int n = send(s, data + total, length - total, 0);
 
         if (n <= 0)
             return false;
@@ -54,7 +31,29 @@ bool sendAll(SOCKET s, const char* data, int length)
     return true;
 }
 
-// Read one command terminated by newline
+bool recvAll(SOCKET s, char* data, int length)
+{
+    int total = 0;
+
+    while (total < length)
+    {
+        int n = recv(s, data + total, length - total, 0);
+
+        if (n <= 0)
+            return false;
+
+        total += n;
+    }
+
+    return true;
+}
+
+bool sendLine(SOCKET s, const char* message)
+{
+    return sendAll(s, message, (int)strlen(message)) &&
+           sendAll(s, "\n", 1);
+}
+
 bool recvLine(SOCKET s, char* buffer, int size)
 {
     int i = 0;
@@ -68,17 +67,19 @@ bool recvLine(SOCKET s, char* buffer, int size)
             return false;
 
         if (ch == '\n')
-            break;
+        {
+            buffer[i] = '\0';
+            return true;
+        }
 
         if (ch != '\r')
             buffer[i++] = ch;
     }
 
     buffer[i] = '\0';
-    return true;
+    return false;
 }
 
-// Check filename for unsafe path characters
 bool validFilename(const char* name)
 {
     if (name[0] == '\0' ||
@@ -98,25 +99,26 @@ bool validFilename(const char* name)
     return true;
 }
 
-// Receive audio or video file
-bool receiveFile(SOCKET clientSocket,
-                 const char* filename)
+bool receiveFile(SOCKET s, const char* filename)
 {
-    // Receive file size
-    long long fileSize = 0;
+    unsigned char sizeBuffer[8];
 
-    if (!recvAll(clientSocket,
-                 (char*)&fileSize,
-                 sizeof(fileSize)))
+    if (!recvAll(s, (char*)sizeBuffer, 8))
         return false;
 
-    // Basic file-size validation
-    const long long MAX_FILE_SIZE =
-        2LL * 1024 * 1024 * 1024;
+    uint64_t fileSize = 0;
 
-    if (fileSize < 0 || fileSize > MAX_FILE_SIZE)
+    for (int i = 0; i < 8; i++)
     {
-        cout << "Invalid file size!" << endl;
+        fileSize = (fileSize << 8) | sizeBuffer[i];
+    }
+
+    const uint64_t MAX_FILE_SIZE =
+        2ULL * 1024 * 1024 * 1024;
+
+    if (fileSize > MAX_FILE_SIZE)
+    {
+        cout << "File size exceeds limit!" << endl;
         return false;
     }
 
@@ -129,8 +131,7 @@ bool receiveFile(SOCKET clientSocket,
     }
 
     char buffer[BUFFER_SIZE];
-
-    long long totalReceived = 0;
+    uint64_t totalReceived = 0;
 
     while (totalReceived < fileSize)
     {
@@ -140,37 +141,220 @@ bool receiveFile(SOCKET clientSocket,
             : fileSize - totalReceived
         );
 
-        int bytesReceived = recv(
-            clientSocket, buffer, remaining, 0
-        );
+        int n = recv(s, buffer, remaining, 0);
 
-        if (bytesReceived <= 0)
+        if (n <= 0)
         {
             fclose(fp);
             remove(filename);
             return false;
         }
 
-        size_t written = fwrite(
-            buffer, 1, bytesReceived, fp
-        );
-
-        if (written != (size_t)bytesReceived)
+        if (fwrite(buffer, 1, n, fp) != (size_t)n)
         {
             fclose(fp);
             remove(filename);
             return false;
         }
 
-        totalReceived += bytesReceived;
+        totalReceived += n;
     }
 
-    fclose(fp);
+    if (fclose(fp) != 0)
+    {
+        remove(filename);
+        return false;
+    }
 
     cout << "File received successfully!" << endl;
     cout << "Saved as: " << filename << endl;
-    cout << "File size: " << totalReceived
-         << " bytes" << endl;
+    cout << "File size: " << totalReceived << " bytes" << endl;
+
+    return true;
+}
+
+void handleHello(char* reply)
+{
+    cout << "Client says Hello." << endl;
+
+    strcpy(reply, "Hello from Server!");
+}
+
+bool handleTextTransfer(SOCKET s, const char* command,
+                        char* reply)
+{
+    char filename[256] = {};
+
+    int choice;
+
+    if (sscanf(command, "%d %255s",
+               &choice, filename) != 2 ||
+        !validFilename(filename))
+    {
+        return sendAll(s, "NO", 2);
+    }
+
+    char outputFilename[300];
+
+    snprintf(outputFilename, sizeof(outputFilename),
+             "received_%s", filename);
+
+    cout << "\nReceiving text file: "
+         << filename << endl;
+
+    if (!sendAll(s, "OK", 2))
+        return false;
+
+    if (!receiveFile(s, outputFilename))
+    {
+        strcpy(reply, "Text file transfer failed.");
+        return false;
+    }
+
+    strcpy(reply, "Text file received successfully!");
+
+    return true;
+}
+
+void handleArithmetic(const char* command, char* reply)
+{
+    char op;
+    float num1, num2, result = 0;
+
+    int choice;
+
+    if (sscanf(command, "%d %c %f %f",
+               &choice, &op, &num1, &num2) != 4)
+    {
+        strcpy(reply, "Invalid calculation request.");
+        return;
+    }
+
+    if (op == '+')
+        result = num1 + num2;
+
+    else if (op == '-')
+        result = num1 - num2;
+
+    else if (op == '*')
+        result = num1 * num2;
+
+    else if (op == '/' && num2 != 0)
+        result = num1 / num2;
+
+    else
+    {
+        strcpy(reply, "Invalid operator or division by zero.");
+        return;
+    }
+
+    snprintf(reply, BUFFER_SIZE,
+             "Arithmetic Result: %.2f", result);
+}
+
+void handleTrigonometry(const char* command, char* reply)
+{
+    char func[10] = {};
+    float angle;
+    float result = 0;
+
+    int choice;
+
+    if (sscanf(command, "%d %9s %f",
+               &choice, func, &angle) != 3)
+    {
+        strcpy(reply, "Invalid trigonometry request.");
+        return;
+    }
+
+    const float PI = 3.14159265f;
+    float radians = angle * PI / 180.0f;
+
+    if (strcmp(func, "sin") == 0)
+        result = sin(radians);
+
+    else if (strcmp(func, "cos") == 0)
+        result = cos(radians);
+
+    else if (strcmp(func, "tan") == 0)
+        result = tan(radians);
+
+    else
+    {
+        strcpy(reply, "Invalid trigonometric function.");
+        return;
+    }
+
+    snprintf(reply, BUFFER_SIZE,
+             "Trigonometry Result: %.4f", result);
+}
+
+bool handleAudioTransfer(SOCKET s, const char* command,
+                         char* reply)
+{
+    char filename[256] = {};
+    int choice;
+
+    if (sscanf(command, "%d %255s",
+               &choice, filename) != 2 ||
+        !validFilename(filename))
+    {
+        return sendAll(s, "NO", 2);
+    }
+
+    char outputFilename[300];
+
+    snprintf(outputFilename, sizeof(outputFilename),
+             "received_%s", filename);
+
+    cout << "\nReceiving audio file: "
+         << filename << endl;
+
+    if (!sendAll(s, "OK", 2))
+        return false;
+
+    if (!receiveFile(s, outputFilename))
+    {
+        strcpy(reply, "Audio file transfer failed.");
+        return false;
+    }
+
+    strcpy(reply, "Audio file received successfully!");
+
+    return true;
+}
+
+bool handleVideoTransfer(SOCKET s, const char* command,
+                         char* reply)
+{
+    char filename[256] = {};
+    int choice;
+
+    if (sscanf(command, "%d %255s",
+               &choice, filename) != 2 ||
+        !validFilename(filename))
+    {
+        return sendAll(s, "NO", 2);
+    }
+
+    char outputFilename[300];
+
+    snprintf(outputFilename, sizeof(outputFilename),
+             "received_%s", filename);
+
+    cout << "\nReceiving video file: "
+         << filename << endl;
+
+    if (!sendAll(s, "OK", 2))
+        return false;
+
+    if (!receiveFile(s, outputFilename))
+    {
+        strcpy(reply, "Video file transfer failed.");
+        return false;
+    }
+
+    strcpy(reply, "Video file received successfully!");
 
     return true;
 }
@@ -183,23 +367,16 @@ int main()
     SOCKET clientSocket = INVALID_SOCKET;
 
     char buffer[BUFFER_SIZE];
-    int result;
 
     cout << "Starting server..." << endl;
 
-    // 1. Initialize Winsock
-    result = WSAStartup(MAKEWORD(2, 2), &wsaData);
-
-    if (result != 0)
+    if (WSAStartup(MAKEWORD(2, 2), &wsaData) != 0)
     {
         cout << "WSAStartup failed!" << endl;
         return 1;
     }
 
-    // 2. Create socket
-    serverSocket = socket(
-        AF_INET, SOCK_STREAM, IPPROTO_TCP
-    );
+    serverSocket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
 
     if (serverSocket == INVALID_SOCKET)
     {
@@ -208,34 +385,24 @@ int main()
         return 1;
     }
 
-    // 3. Prepare server address
     sockaddr_in serverAddress{};
 
     serverAddress.sin_family = AF_INET;
     serverAddress.sin_addr.s_addr = INADDR_ANY;
     serverAddress.sin_port = htons(PORT);
 
-    // 4. Bind
-    result = bind(
-        serverSocket,
-        (sockaddr*)&serverAddress,
-        sizeof(serverAddress)
-    );
-
-    if (result == SOCKET_ERROR)
+    if (bind(serverSocket,
+             (sockaddr*)&serverAddress,
+             sizeof(serverAddress)) == SOCKET_ERROR)
     {
-        cout << "Bind failed: "
-             << WSAGetLastError() << endl;
+        cout << "Bind failed!" << endl;
 
         closesocket(serverSocket);
         WSACleanup();
         return 1;
     }
 
-    // 5. Listen
-    result = listen(serverSocket, 5);
-
-    if (result == SOCKET_ERROR)
+    if (listen(serverSocket, 5) == SOCKET_ERROR)
     {
         cout << "Listen failed!" << endl;
 
@@ -247,10 +414,7 @@ int main()
     cout << "Server listening on port "
          << PORT << "..." << endl;
 
-    // 6. Accept client
-    clientSocket = accept(
-        serverSocket, NULL, NULL
-    );
+    clientSocket = accept(serverSocket, NULL, NULL);
 
     if (clientSocket == INVALID_SOCKET)
     {
@@ -263,188 +427,68 @@ int main()
 
     cout << "Client connected!" << endl;
 
-    // 7. Handle client requests
     while (true)
     {
-        memset(buffer, 0, BUFFER_SIZE);
-
-        if (!recvLine(clientSocket,
-                      buffer, BUFFER_SIZE))
+        if (!recvLine(clientSocket, buffer, BUFFER_SIZE))
         {
             cout << "Client disconnected!" << endl;
             break;
         }
 
-        int choice = 0;
+        int choice;
 
-        sscanf(buffer, "%d", &choice);
+        if (sscanf(buffer, "%d", &choice) != 1)
+        {
+            if (!sendLine(clientSocket, "Invalid operation!"))
+                break;
+
+            continue;
+        }
 
         char reply[BUFFER_SIZE] = {};
 
-        // OPTION 1: HELLO
         if (choice == 1)
         {
-            cout << "Client says Hello." << endl;
-
-            strcpy(reply, "Hello from Server!");
+            handleHello(reply);
         }
 
-        // OPTION 2: TEXT FILE TRANSFER
         else if (choice == 2)
         {
-            char filename[100] = {};
-            char fileData[200] = {};
-
-            if (sscanf(buffer, "%d %99s %199s",
-                       &choice, filename,
-                       fileData) != 3 ||
-                !validFilename(filename))
+            if (!handleTextTransfer(clientSocket, buffer, reply))
             {
-                strcpy(reply, "Invalid file request.");
-            }
-            else
-            {
-                FILE* fp = fopen(filename, "w");
-
-                if (fp)
-                {
-                    fprintf(fp, "%s", fileData);
-                    fclose(fp);
-
-                    sprintf(reply,
-                        "Text file '%s' saved successfully.",
-                        filename);
-                }
-                else
-                {
-                    strcpy(reply, "Error saving text file.");
-                }
+                cout << "Text transfer interrupted!" << endl;
+                break;
             }
         }
 
-        // OPTION 3: ARITHMETIC
         else if (choice == 3)
         {
-            char op;
-            float num1, num2, calcResult = 0;
-
-            if (sscanf(buffer, "%d %c %f %f",
-                       &choice, &op,
-                       &num1, &num2) != 4)
-            {
-                strcpy(reply, "Invalid calculation request.");
-            }
-            else if (op == '+')
-                calcResult = num1 + num2;
-            else if (op == '-')
-                calcResult = num1 - num2;
-            else if (op == '*')
-                calcResult = num1 * num2;
-            else if (op == '/' && num2 != 0)
-                calcResult = num1 / num2;
-            else
-            {
-                strcpy(reply, "Invalid operator or division by zero.");
-                sendAll(clientSocket, reply, strlen(reply));
-                continue;
-            }
-
-            if (op == '+' || op == '-' ||
-                op == '*' || op == '/')
-            {
-                sprintf(reply,
-                    "Arithmetic Result: %.2f",
-                    calcResult);
-            }
+            handleArithmetic(buffer, reply);
         }
 
-        // OPTION 4: TRIGONOMETRY
         else if (choice == 4)
         {
-            char func[10] = {};
-            float angle, calcResult = 0;
-
-            if (sscanf(buffer, "%d %9s %f",
-                       &choice, func, &angle) != 3)
-            {
-                strcpy(reply, "Invalid trigonometry request.");
-            }
-            else
-            {
-                float radians = angle * PI / 180.0;
-
-                if (strcmp(func, "sin") == 0)
-                    calcResult = sin(radians);
-                else if (strcmp(func, "cos") == 0)
-                    calcResult = cos(radians);
-                else if (strcmp(func, "tan") == 0)
-                    calcResult = tan(radians);
-                else
-                {
-                    strcpy(reply, "Invalid trigonometric function.");
-                    sendAll(clientSocket, reply, strlen(reply));
-                    continue;
-                }
-
-                sprintf(reply,
-                    "Trigonometry Result: %.4f",
-                    calcResult);
-            }
+            handleTrigonometry(buffer, reply);
         }
 
-        // OPTION 5: AUDIO FILE TRANSFER
         else if (choice == 5)
         {
-            char filename[256] = {};
-
-            if (sscanf(buffer, "%d %255s",
-                       &choice, filename) != 2 ||
-                !validFilename(filename))
+            if (!handleAudioTransfer(clientSocket, buffer, reply))
             {
-                sendAll(clientSocket, "NO", 2);
-                continue;
-            }
-
-            cout << "\nReceiving audio file: "
-                 << filename << endl;
-
-            // Tell client that server is ready
-            if (!sendAll(clientSocket, "OK", 2))
+                cout << "Audio transfer interrupted!" << endl;
                 break;
-
-            if (receiveFile(clientSocket, filename))
-                strcpy(reply, "Audio file received successfully!");
-            else
-                strcpy(reply, "Audio file transfer failed.");
+            }
         }
 
-        // OPTION 6: VIDEO FILE TRANSFER
         else if (choice == 6)
         {
-            char filename[256] = {};
-
-            if (sscanf(buffer, "%d %255s",
-                       &choice, filename) != 2 ||
-                !validFilename(filename))
+            if (!handleVideoTransfer(clientSocket, buffer, reply))
             {
-                sendAll(clientSocket, "NO", 2);
-                continue;
-            }
-
-            cout << "\nReceiving video file: "
-                 << filename << endl;
-
-            // Tell client that server is ready
-            if (!sendAll(clientSocket, "OK", 2))
+                cout << "Video transfer interrupted!" << endl;
                 break;
-
-            if (receiveFile(clientSocket, filename))
-                strcpy(reply, "Video file received successfully!");
-            else
-                strcpy(reply, "Video file transfer failed.");
+            }
         }
 
-        // OPTION 7: EXIT
         else if (choice == 7)
         {
             cout << "Client requested disconnect." << endl;
@@ -456,20 +500,16 @@ int main()
             strcpy(reply, "Invalid operation!");
         }
 
-        // 8. Send response
-        if (!sendAll(clientSocket, reply,
-                     (int)strlen(reply)))
+        if (!sendLine(clientSocket, reply))
         {
             cout << "Response send failed!" << endl;
             break;
         }
     }
 
-    // 9. Close sockets
     closesocket(clientSocket);
     closesocket(serverSocket);
 
-    // 10. Cleanup Winsock
     WSACleanup();
 
     cout << "Server stopped." << endl;
