@@ -70,6 +70,8 @@ void receiveMessages(SOCKET sock)
 }
 
 // Thread 2: Send messages
+
+// Thread 2: Send messages
 void sendMessages(
     SOCKET sock,
     sockaddr_in peerAddress)
@@ -81,7 +83,10 @@ void sendMessages(
         cout << "You: ";
 
         if (!getline(cin, message))
-            message = "/quit";
+        {
+            running = false;
+            break;
+        }
 
         int result = sendto(
             sock,
@@ -94,9 +99,21 @@ void sendMessages(
 
         if (result == SOCKET_ERROR)
         {
-            cout << "Send failed: "
-                 << WSAGetLastError() << endl;
-            break;
+            int error = WSAGetLastError();
+
+            cout << "\n[ERROR] Message could not be sent."
+                 << endl;
+
+            cout << "Error code: " << error << endl;
+
+            cout << "Your message was not sent."
+                 << endl;
+
+            cout << "Please try again.\n" << endl;
+
+            // Do not break.
+            // Let the user manually retry.
+            continue;
         }
 
         if (message == "/quit")
@@ -106,8 +123,6 @@ void sendMessages(
             break;
         }
     }
-
-    running = false;
 }
 
 int main()
