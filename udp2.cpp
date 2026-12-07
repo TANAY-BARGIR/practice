@@ -12,7 +12,6 @@
 
 using namespace std;
 
-// Send packet and wait for acknowledgement
 bool sendPacketAndWait(
     SOCKET sock,
     sockaddr_in& serverAddr,
@@ -64,14 +63,12 @@ int main()
     WSADATA wsaData;
     SOCKET clientSocket = INVALID_SOCKET;
 
-    // 1. Initialize Winsock
     if (WSAStartup(MAKEWORD(2, 2), &wsaData) != 0)
     {
         cout << "WSAStartup failed!" << endl;
         return 1;
     }
 
-    // 2. Create UDP socket
     clientSocket = socket(
         AF_INET, SOCK_DGRAM, IPPROTO_UDP
     );
@@ -83,7 +80,6 @@ int main()
         return 1;
     }
 
-    // 3. Prepare server address
     sockaddr_in serverAddress{};
 
     serverAddress.sin_family = AF_INET;
@@ -94,15 +90,17 @@ int main()
 
     char filename[256];
 
-    cout << "\n--- UDP Audio / Video File Transfer ---\n";
+    cout << "\n--- UDP File Transfer ---\n";
     cout << "1. Audio File Transfer\n";
     cout << "2. Video File Transfer\n";
+    cout << "3. Text File Transfer\n";
 
     int choice;
+
     cout << "Enter choice: ";
     cin >> choice;
 
-    if (choice != 1 && choice != 2)
+    if (choice != 1 && choice != 2 && choice != 3)
     {
         cout << "Invalid choice!" << endl;
         closesocket(clientSocket);
@@ -113,7 +111,6 @@ int main()
     cout << "Enter filename: ";
     cin >> filename;
 
-    // Check extension
     const char* ext = strrchr(filename, '.');
 
     bool supported = false;
@@ -123,13 +120,23 @@ int main()
         if (choice == 1 &&
             (_stricmp(ext, ".mp3") == 0 ||
              _stricmp(ext, ".wav") == 0))
+        {
             supported = true;
+        }
 
         if (choice == 2 &&
             (_stricmp(ext, ".mp4") == 0 ||
              _stricmp(ext, ".avi") == 0 ||
              _stricmp(ext, ".mkv") == 0))
+        {
             supported = true;
+        }
+
+        if (choice == 3 &&
+            _stricmp(ext, ".txt") == 0)
+        {
+            supported = true;
+        }
     }
 
     if (!supported)
@@ -140,7 +147,6 @@ int main()
         return 1;
     }
 
-    // Open file in binary mode
     FILE* fp = fopen(filename, "rb");
 
     if (fp == NULL)
@@ -151,7 +157,7 @@ int main()
         return 1;
     }
 
-    // 4. Send START packet
+    // START packet
     char startPacket[300] = {};
 
     startPacket[0] = 'S';
@@ -170,7 +176,7 @@ int main()
 
     cout << "\nStarting file transfer..." << endl;
 
-    // 5. Send DATA packets
+    // DATA packets
     char dataPacket[BUFFER_SIZE + 1];
 
     dataPacket[0] = 'D';
@@ -192,7 +198,7 @@ int main()
         }
     }
 
-    // 6. Send END packet
+    // END packet
     char endPacket[1] = {'E'};
 
     if (sendPacketAndWait(
@@ -206,7 +212,6 @@ int main()
         cout << "Transfer completion not acknowledged!" << endl;
     }
 
-    // 7. Cleanup
     fclose(fp);
     closesocket(clientSocket);
     WSACleanup();

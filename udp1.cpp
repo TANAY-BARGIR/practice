@@ -20,14 +20,12 @@ int main()
 
     char buffer[BUFFER_SIZE + 1];
 
-    // 1. Initialize Winsock
     if (WSAStartup(MAKEWORD(2, 2), &wsaData) != 0)
     {
         cout << "WSAStartup failed!" << endl;
         return 1;
     }
 
-    // 2. Create UDP socket
     serverSocket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
 
     if (serverSocket == INVALID_SOCKET)
@@ -37,14 +35,12 @@ int main()
         return 1;
     }
 
-    // 3. Prepare server address
     sockaddr_in serverAddress{};
 
     serverAddress.sin_family = AF_INET;
     serverAddress.sin_addr.s_addr = INADDR_ANY;
     serverAddress.sin_port = htons(PORT);
 
-    // 4. Bind socket
     if (bind(serverSocket, (sockaddr*)&serverAddress,
              sizeof(serverAddress)) == SOCKET_ERROR)
     {
@@ -62,7 +58,6 @@ int main()
 
     char saveName[256] = {};
 
-    // 5. Receive packets
     while (true)
     {
         int clientAddrLen = sizeof(clientAddress);
@@ -115,7 +110,6 @@ int main()
                 }
             }
 
-            // Accept only audio and video extensions
             const char* ext = strrchr(filename, '.');
 
             bool supported = false;
@@ -126,7 +120,8 @@ int main()
                     _stricmp(ext, ".wav") == 0 ||
                     _stricmp(ext, ".mp4") == 0 ||
                     _stricmp(ext, ".avi") == 0 ||
-                    _stricmp(ext, ".mkv") == 0)
+                    _stricmp(ext, ".mkv") == 0 ||
+                    _stricmp(ext, ".txt") == 0)
                 {
                     supported = true;
                 }
@@ -201,7 +196,6 @@ int main()
         }
     }
 
-    // 6. Cleanup
     closesocket(serverSocket);
     WSACleanup();
 
